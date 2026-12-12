@@ -70,7 +70,7 @@ nestmate/
         └── utils/              # formatting, UPI link builder
 ```
 
-## The interesting logic (what to talk about in interviews)
+## The interesting logic 
 
 ### 1. Money is stored and calculated in paise, not rupees
 JavaScript decimals are imprecise (`0.1 + 0.2 !== 0.3`). All balance maths converts rupees to **integer paise** first. When ₹10 is split 3 ways, the shares are `[334, 333, 333]` paise, so the leftover paisa goes to someone and the total always adds up exactly. See `server/src/utils/balances.js`.
