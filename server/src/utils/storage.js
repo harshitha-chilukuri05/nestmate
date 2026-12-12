@@ -1,37 +1,14 @@
-// Bill photo storage.
-// In production, photos go to Cloudinary (free tier) because hosts like Render wipe their disk
-// on every deploy. On your own computer, if Cloudinary isn't set up, photos are saved
-// in server/uploads so everything still works without an account.
+// Bill photo storage, in MongoDB.
+// The browser shrinks each photo to about 200-300 KB before uploading (client/src/utils/images.js),
+// so a free 512 MB Atlas database holds well over a thousand bills, with no extra service to set up.
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import multer from 'multer';
-import { v2 as cloudinary } from 'cloudinary';
+import ReceiptImage from '../models/ReceiptImage.js';
 
-export const UPLOAD_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../uploads');
-
-const MAX_SIZE_MB = 5;
-const ALLOWED_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
-
-export function usingCloudinary() {
-  return Boolean(
-    process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET
-  );
-}
-
-let configured = false;
-function cloud() {
-  if (!configured) {
-    cloudinary.config({
-      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-      api_key: process.env.CLOUDINARY_API_KEY,
-      api_secret: process.env.CLOUDINARY_API_SECRET,
-    });
-    configured = true;
-  }
-  return cloudinary;
-}
+// Photos arrive already compressed; this limit only stops oversized uploads from other clients.
+// It also stays far below MongoDB's 16 MB per-document limit.
+const MAX_SIZE_MB = 2;
+const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
 class UploadError extends Error {
   constructor(message) {
@@ -45,44 +22,42 @@ export const receiptUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_SIZE_MB * 1024 * 1024, files: 1 },
   fileFilter: (req, file, cb) => {
-    if (ALLOWED_TYPES[file.mimetype]) cb(null, true);
+    if (ALLOWED_TYPES.includes(file.mimetype)) cb(null, true);
     else cb(new UploadError('Upload a photo in JPG, PNG or WEBP format'));
   },
 }).single('receipt');
 
 export const UPLOAD_LIMIT_MESSAGE = `Photo is too large. The limit is ${MAX_SIZE_MB} MB.`;
 
-/** Save an uploaded photo and return what we store on the expense. */
-export async function saveReceipt(file) {
-  if (usingCloudinary()) {
-    const result = await new Promise((resolve, reject) => {
-      cloud()
-        .uploader.upload_stream({ folder: 'nestmate/receipts', resource_type: 'image' }, (err, res) =>
-          err ? reject(err) : resolve(res)
-        )
-        .end(file.buffer);
-    });
-    return { url: result.secure_url, publicId: result.public_id, storage: 'cloudinary' };
-  }
+export const newToken = () => crypto.randomBytes(16).toString('hex'); // 32 hex characters
 
-  await fs.mkdir(UPLOAD_DIR, { recursive: true });
-  // Random file name so photos can't be guessed or overwrite each other
-  const fileName = `${crypto.randomUUID()}.${ALLOWED_TYPES[file.mimetype]}`;
-  await fs.writeFile(path.join(UPLOAD_DIR, fileName), file.buffer);
-  return { url: `/uploads/${fileName}`, publicId: fileName, storage: 'local' };
+/** Save an uploaded photo and return what we store on the expense. */
+export async function saveReceipt(file, { householdId, userId }) {
+  const image = await ReceiptImage.create({
+    household: householdId,
+    token: newToken(),
+    data: file.buffer,
+    contentType: file.mimetype,
+    size: file.size ?? file.buffer.length,
+    uploadedBy: userId,
+  });
+  return { url: `/api/receipts/${image.token}`, publicId: image.token, storage: 'mongo' };
 }
 
-/** Remove a stored photo. Failures are logged, not thrown: the expense change still goes ahead. */
+/**
+ * Remove a stored photo. Failures are logged, not thrown: the expense change still goes ahead.
+ * Photos saved by older versions of the app (Cloudinary or the local uploads folder) are skipped.
+ */
 export async function deleteReceipt(receipt) {
-  if (!receipt?.publicId) return;
+  if (receipt?.storage !== 'mongo' || !receipt.publicId) return;
   try {
-    if (receipt.storage === 'cloudinary') {
-      await cloud().uploader.destroy(receipt.publicId);
-    } else {
-      // basename() stops a stored name like "../x" from reaching outside the uploads folder
-      await fs.unlink(path.join(UPLOAD_DIR, path.basename(receipt.publicId)));
-    }
+    await ReceiptImage.deleteOne({ token: receipt.publicId });
   } catch (err) {
     console.warn('Could not delete bill photo:', err.message);
   }
+}
+
+/** Remove every photo belonging to a household (used when the last flatmate leaves). */
+export function deleteHouseholdReceipts(householdId) {
+  return ReceiptImage.deleteMany({ household: householdId });
 }

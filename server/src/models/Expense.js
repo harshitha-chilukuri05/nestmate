@@ -18,13 +18,13 @@ const expenseSchema = new mongoose.Schema(
     category: { type: String, enum: CATEGORY_IDS },
     createdBy: { type: ObjectId, ref: 'User', required: true },
     date: { type: Date, default: Date.now },
-    // Optional photo of the bill. storage says where the file lives so we can delete it later.
+    // Optional photo of the bill. New photos are stored in MongoDB (see models/ReceiptImage.js).
     receipt: {
       type: new mongoose.Schema(
         {
           url: { type: String, required: true },
           publicId: { type: String, required: true },
-          storage: { type: String, enum: ['cloudinary', 'local'], required: true },
+          storage: { type: String, enum: ['mongo', 'cloudinary', 'local'], required: true }, // older versions used cloudinary/local
         },
         { _id: false }
       ),

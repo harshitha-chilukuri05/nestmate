@@ -179,7 +179,7 @@ router.post('/:id/receipt', receiptUpload, async (req, res) => {
   if (!req.file) return res.status(400).json({ message: 'Choose a photo to upload' });
 
   const previous = expense.receipt ? { ...expense.receipt.toObject() } : null;
-  expense.receipt = await saveReceipt(req.file);
+  expense.receipt = await saveReceipt(req.file, { householdId: req.household._id, userId: req.user._id });
   await expense.save();
   await deleteReceipt(previous); // clean up the old photo only after the new one is saved
 

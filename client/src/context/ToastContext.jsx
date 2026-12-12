@@ -13,7 +13,8 @@ export function ToastProvider({ children }) {
   const showToast = useCallback((message, tone = 'success') => {
     const id = Date.now() + Math.random();
     setToasts((list) => [...list.slice(-3), { id, message, tone }]); // keep at most 4 on screen
-    setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), tone === 'activity' ? 5000 : 3500);
+    const duration = tone === 'error' ? 8000 : tone === 'activity' ? 5000 : 3500; // errors stay longer so they aren't missed
+    setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), duration);
   }, []);
 
   return (

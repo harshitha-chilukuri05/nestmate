@@ -13,17 +13,11 @@ import { EmptyState, PageHeader, SkeletonPage } from '../components/ui.jsx';
 import { rupees, shortDate } from '../utils/format.js';
 import { upiLink } from '../utils/upi.js';
 import { CATEGORIES, categoryOf, guessCategory } from '../utils/categories.js';
+import { compressPhoto, formatBytes, MAX_ORIGINAL_MB, PhotoError } from '../utils/images.js';
 
 const firstName = (person) => person?.name.split(' ')[0] ?? '';
-const PHOTO_TYPES = 'image/jpeg,image/png,image/webp';
-const MAX_PHOTO_MB = 5;
+const PHOTO_TYPES = 'image/*';
 
-// Checks a chosen photo before uploading so people get instant feedback
-function photoProblem(file) {
-  if (!PHOTO_TYPES.split(',').includes(file.type)) return 'Choose a photo in JPG, PNG or WEBP format.';
-  if (file.size > MAX_PHOTO_MB * 1024 * 1024) return `Photo is too large. The limit is ${MAX_PHOTO_MB} MB.`;
-  return null;
-}
 
 async function uploadReceipt(expenseId, file) {
   const form = new FormData();
@@ -103,14 +97,13 @@ export default function Expenses() {
     const file = e.target.files?.[0];
     const expense = attachTarget.current;
     if (!file || !expense) return;
-    const problem = photoProblem(file);
-    if (problem) return toast(problem, 'error');
     try {
-      await uploadReceipt(expense._id, file);
+      const small = await compressPhoto(file); // shrink to about 300 KB first
+      await uploadReceipt(expense._id, small);
       toast(expense.receipt ? 'Bill photo replaced' : 'Bill photo attached');
       load();
     } catch (err) {
-      toast(getError(err), 'error');
+      toast(err instanceof PhotoError ? err.message : `The photo wasn't saved: ${getError(err)}`, 'error');
     }
   }
 
@@ -441,7 +434,8 @@ function AddExpenseModal({ open, onClose, onAdded }) {
   const [form, setForm] = useState(blank);
   const [category, setCategory] = useState('other');
   const [categoryPicked, setCategoryPicked] = useState(false); // stop guessing once you choose
-  const [photo, setPhoto] = useState(null);
+  const [photo, setPhoto] = useState(null); // already compressed, ready to upload
+  const [preparing, setPreparing] = useState(false);
   const [preview, setPreview] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -464,14 +458,19 @@ function AddExpenseModal({ open, onClose, onAdded }) {
     if (!categoryPicked) setCategory(guessCategory(value)); // guess while typing
   }
 
-  function choosePhoto(e) {
+  async function choosePhoto(e) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const problem = photoProblem(file);
-    if (problem) return setError(problem);
     setError('');
-    setPhoto(file);
+    setPreparing(true);
+    try {
+      setPhoto(await compressPhoto(file)); // shrink now, so the preview shows what will be uploaded
+    } catch (err) {
+      setError(err instanceof PhotoError ? err.message : "Couldn't process this photo. Try another one.");
+    } finally {
+      setPreparing(false);
+    }
   }
 
   async function submit(e) {
@@ -585,17 +584,20 @@ function AddExpenseModal({ open, onClose, onAdded }) {
           {photo ? (
             <div className="photo-chosen">
               <img src={preview} alt="" />
-              <span className="photo-name">{photo.name}</span>
+              <span className="photo-name">
+                {photo.name}
+                <small>{formatBytes(photo.size)}, ready to upload</small>
+              </span>
               <button type="button" className="icon-btn" onClick={() => setPhoto(null)} aria-label="Remove photo">
                 <X size={16} />
               </button>
             </div>
           ) : (
-            <label className="photo-drop">
-              <input type="file" accept={PHOTO_TYPES} onChange={choosePhoto} />
+            <label className={`photo-drop ${preparing ? 'is-busy' : ''}`}>
+              <input type="file" accept={PHOTO_TYPES} onChange={choosePhoto} disabled={preparing} />
               <ImagePlus size={18} />
-              <span>Add a photo of the bill</span>
-              <small>JPG, PNG or WEBP, up to {MAX_PHOTO_MB} MB</small>
+              <span>{preparing ? 'Preparing photo…' : 'Add a photo of the bill'}</span>
+              <small>Any photo up to {MAX_ORIGINAL_MB} MB. It's shrunk before uploading.</small>
             </label>
           )}
         </div>
@@ -604,7 +606,7 @@ function AddExpenseModal({ open, onClose, onAdded }) {
 
         <div className="modal-actions">
           <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" disabled={busy}>{busy ? 'Adding…' : 'Add expense'}</button>
+          <button className="btn btn-primary" disabled={busy || preparing}>{busy ? 'Adding…' : 'Add expense'}</button>
         </div>
       </form>
     </Modal>

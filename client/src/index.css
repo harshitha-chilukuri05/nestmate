@@ -1458,3 +1458,6 @@ textarea:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px
 
 .theme-btn { width: 30px; height: 30px; margin-left: 4px; color: var(--ink-text); }
 .theme-btn:hover { background: var(--ink-2); color: #fff; }
+
+.photo-name small { display: block; color: var(--subtle); font-size: 0.78rem; }
+.photo-drop.is-busy { cursor: progress; opacity: 0.7; }

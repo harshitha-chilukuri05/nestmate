@@ -8,7 +8,7 @@
 
 On top of that: one-tap UPI payments, bill photos, a shared notes board, spending insights, vacation mode, live updates across everyone's screens, and dark mode.
 
-**Live demo:** _add your Vercel link here_
+**Live demo:** https://nestmate-orpin.vercel.app
 
 > The demo's server runs on a free plan that sleeps when nobody is using it, so the first page load can take up to a minute. After that it's instant.
 
@@ -30,7 +30,7 @@ On top of that: one-tap UPI payments, bill photos, a shared notes board, spendin
 | **Expense splitting** | Split a bill among everyone or just some people. Balances update instantly. |
 | **Smart settle-up** | Works out the **fewest payments** needed to clear every balance, and lets you mark a payment as done. |
 | **Pay with UPI** | Save your UPI ID once. Flatmates who owe you get a **Pay with UPI** button: a QR code to scan on a laptop, or a link that opens GPay, PhonePe or Paytm on a phone with the amount already filled in. |
-| **Bill photos** | Attach a photo of the bill to any expense, when adding it or later. Stored on Cloudinary in production, or in a local folder during development. |
+| **Bill photos** | Attach a photo of the bill to any expense, when adding it or later. The browser shrinks it to about 300 KB first, and it's stored in MongoDB, so there's no extra service to sign up for. |
 | **Live updates** | Built with Socket.io. When a flatmate adds an item, finishes a chore or pays someone back, every open screen updates instantly and shows a short popup. |
 | **Spending insights** | Every expense has a category, guessed from its description as you type ("Swiggy dinner" becomes *Eating out*). The Insights page shows six months of spending by category, this month compared with last, each person's spending versus their share, and the biggest expenses, with a table view of the chart. |
 | **Dark mode** | A full dark theme with its own colours, including chart colours re-checked for colour-blind safety on the dark background. Choose Light, Dark or *Same as device*. The choice is applied before the page draws, so there's no white flash. |
@@ -41,7 +41,7 @@ On top of that: one-tap UPI payments, bill photos, a shared notes board, spendin
 ## Tech stack
 
 - **Frontend:** React 18, React Router, Axios, Vite, socket.io-client, qrcode.react, Lucide icons, hand-written CSS design system (sidebar app shell that becomes a bottom tab bar on phones, modals built on the native `<dialog>`, toasts, loading skeletons, keyboard focus states, reduced-motion support)
-- **Backend:** Node.js, Express 5, Mongoose, Socket.io (real-time), Multer + Cloudinary (photo uploads)
+- **Backend:** Node.js, Express 5, Mongoose, Socket.io (real-time), Multer (photo uploads, stored in MongoDB)
 - **Database:** MongoDB (Atlas in production)
 - **Auth:** JSON Web Tokens + bcrypt
 - **Testing:** Node's built-in test runner (`node --test`)
@@ -56,10 +56,9 @@ nestmate/
 │   │   ├── realtime.js         # Socket.io: login check, household rooms, notify()
 │   │   ├── config/db.js        # MongoDB connection
 │   │   ├── middleware/         # auth checks + central error handler
-│   │   ├── models/             # User, Household, Chore, GroceryItem, Expense, Note
+│   │   ├── models/             # User, Household, Chore, GroceryItem, Expense, Note, ReceiptImage
 │   │   ├── routes/             # REST endpoints, one file per feature
 │   │   └── utils/              # balances, chore rotation, photo storage
-│   ├── uploads/                # bill photos in development (git-ignored)
 │   └── tests/                  # money, rotation, sockets, uploads, validation
 └── client/
     └── src/
@@ -96,10 +95,12 @@ New flatmates are added to the end of every existing rotation when they join.
 - After every change, the route calls `notify(req, ['groceries', 'expenses'], 'Ravi bought 3 items')`. Each browser in the room re-fetches only the parts of the page that changed (the *topics*) and shows the message as a popup, except to the person who made the change.
 - The server only sends "something changed" plus a message, never the data itself. Every screen re-fetches through the normal REST API, so permissions and data shapes stay in one place.
 
-### 5. Bill photo uploads
-- Multer reads the photo into memory and checks it before anything is saved: JPG, PNG or WEBP only, at most 5 MB.
-- If Cloudinary keys are set, the photo is streamed to Cloudinary. If not, it's saved to `server/uploads` under a random UUID name, so the app works locally without an account. Free hosts like Render wipe their disk on every deploy, which is why production needs Cloudinary.
-- When a photo is replaced or an expense is deleted, the old file is removed too, and the delete function can't be tricked into deleting files outside the uploads folder (there's a test for this).
+### 5. Bill photos stored in MongoDB
+- **Compressed in the browser first.** Before uploading, the photo is drawn onto a canvas at most 1600 px on its longest side and saved as JPEG, stepping the quality down until it's about 300 KB. A 10 MB phone photo becomes roughly 280 KB, which keeps uploads fast on mobile data. Rotation from the phone is respected, and transparent PNGs get a white background.
+- **Stored in its own collection.** Multer checks the upload (JPG, PNG or WEBP, at most 2 MB), and the bytes go into a `ReceiptImage` document, separate from the expense, so listing expenses never loads image data. At about 300 KB a photo, the free 512 MB database holds well over a thousand bills, far below MongoDB's 16 MB document limit.
+- **Served at an unguessable address.** An `<img>` tag can't send a login token, so each photo is served at `/api/receipts/<32 random hex characters>`. Only people shown the expense ever get the link, the same model photo-hosting services use. The token format is validated before any database query, and a photo is cached by the browser permanently, because replacing a photo creates a new address.
+- **Cleaned up.** Replacing a photo, deleting an expense, or the last flatmate leaving removes the stored image too.
+- **Why not a photo service like Cloudinary or S3?** For an app this size, the database is simpler: one fewer account and no extra keys to configure or leak. At larger scale, object storage would be the next step, because it serves images without involving the API server.
 
 ### 6. UPI deep links
 A UPI payment is just a link: `upi://pay?pa=ravi@okicici&pn=Ravi%20Kumar&am=620.00&cu=INR&tn=Nestmate%20settle-up`. On a phone it opens any installed UPI app with the amount filled in. On a laptop the same link is shown as a QR code. Payments happen entirely in the user's UPI app, so Nestmate never touches money or bank details. The person paying then taps **I've paid, record it** to update the balances.
@@ -160,6 +161,7 @@ All routes except register and login need the header `Authorization: Bearer <tok
 | POST | `/api/notes` | Add a note |
 | PATCH | `/api/notes/:id` | Edit, recolour or pin a note |
 | DELETE | `/api/notes/:id` | Delete a note |
+| GET | `/api/receipts/:token` | A bill photo (public, unguessable address, used by `<img>` tags) |
 
 **Socket.io:** connect to the server's address with `auth: { token }`. The server sends `update` events shaped like `{ topics: ['groceries'], by: '<userId>', message: 'Ravi added Milk to the shopping list' }`.
 
@@ -188,7 +190,7 @@ cd server && npm test
 
 ## Deploy for free
 
-The app runs on four free services: **MongoDB Atlas** (database), **Cloudinary** (bill photos), **Render** (the Node.js API and live updates) and **Vercel** (the React app). Once set up, every `git push` to `main` redeploys both Render and Vercel automatically.
+The app runs on three free services: **MongoDB Atlas** (the database, including bill photos), **Render** (the Node.js API and live updates) and **Vercel** (the React app). Once set up, every `git push` to `main` redeploys both Render and Vercel automatically.
 
 ### 1. Put the code on GitHub
 
@@ -210,11 +212,7 @@ git push -u origin main
 - Under **Network Access**, allow `0.0.0.0/0`. Render's address changes, so it can't be listed individually.
 - Copy the connection string and use a separate database name for production, for example `.../nestmate-prod`, so the live app doesn't share data with your local testing.
 
-### 3. Photos: Cloudinary
-
-Create a free account and copy the **Cloud name**, **API key** and **API secret** from the dashboard's API Keys page.
-
-### 4. Backend: Render
+### 3. Backend: Render
 
 Sign up with GitHub, then **New + → Web Service** and choose the repository.
 
@@ -227,9 +225,9 @@ Sign up with GitHub, then **New + → Web Service** and choose the repository.
 | Instance Type | Free |
 | Health Check Path (under Advanced) | `/api/health` |
 
-Add the environment variables from the table below. For now, set `CLIENT_URL` to `http://localhost:5173`. When the deploy finishes, the logs should say *"bill photos stored on Cloudinary"*, and `https://<your-app>.onrender.com/api/health` should return `{"status":"ok"}`. Render supports WebSockets, so live updates need no extra setup.
+Add the environment variables from the table below. For now, set `CLIENT_URL` to `http://localhost:5173`. When the deploy finishes, the logs should say *"bill photos stored in MongoDB"*, and `https://<your-app>.onrender.com/api/health` should return `{"status":"ok"}`. Render supports WebSockets, so live updates need no extra setup.
 
-### 5. Frontend: Vercel
+### 4. Frontend: Vercel
 
 Sign up with GitHub, then **Add New → Project** and import the repository.
 
@@ -238,7 +236,7 @@ Sign up with GitHub, then **Add New → Project** and import the repository.
 
 `client/vercel.json` already makes page refreshes on routes like `/chores` work.
 
-### 6. Connect them
+### 5. Connect them
 
 In Render, set `CLIENT_URL` to your Vercel address (for example `https://nestmate.vercel.app`) and save. Render redeploys by itself.
 
@@ -251,12 +249,7 @@ In Render, set `CLIENT_URL` to your Vercel address (for example `https://nestmat
 | `MONGO_URI` | Yes | MongoDB connection string, including the database name |
 | `JWT_SECRET` | Yes | Long random string used to sign login tokens. Use a different one in production. |
 | `CLIENT_URL` | Yes | Address of the React app. Separate several with commas, e.g. `https://nestmate.vercel.app,http://localhost:5173`. A trailing `/` is ignored. |
-| `CLOUDINARY_CLOUD_NAME` | In production | Cloudinary cloud name |
-| `CLOUDINARY_API_KEY` | In production | Cloudinary API key |
-| `CLOUDINARY_API_SECRET` | In production | Cloudinary API secret |
 | `PORT` | No | Render sets this itself. Defaults to 5000 locally. |
-
-Without the Cloudinary variables, bill photos are saved in `server/uploads`. That's fine on your own computer, but Render wipes its disk on every deploy, so production needs Cloudinary.
 
 **Client** (Vercel, or `client/.env` locally)
 
@@ -274,7 +267,7 @@ Without the Cloudinary variables, bill photos are saved in `server/uploads`. Tha
 | The sidebar shows "Reconnecting" | The server is waking up. It reconnects by itself. |
 | "MongoDB connection failed" in Render's logs | Atlas Network Access doesn't allow `0.0.0.0/0`, or the password in `MONGO_URI` is wrong. |
 | Render build fails straight away | Root Directory isn't set to `server`. |
-| Bill photos disappear after a redeploy | The Cloudinary variables are missing, so photos were saved to Render's temporary disk. |
+| A bill photo won't attach | Very unusual formats (like HEIC from some iPhones) may not open in every browser. Take a screenshot of the photo, or set the camera to save as JPG. |
 
 ---
 

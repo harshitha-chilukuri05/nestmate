@@ -10,7 +10,7 @@ import { firstName, formatRupees, notify, notifyHousehold } from '../realtime.js
 import { computeBalances } from '../utils/balances.js';
 import { pickTurn, removeFromRotation } from '../utils/choreRotation.js';
 import { availability, memberIds } from '../utils/members.js';
-import { deleteReceipt } from '../utils/storage.js';
+import { deleteHouseholdReceipts } from '../utils/storage.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -153,15 +153,14 @@ router.post('/leave', requireHousehold, async (req, res) => {
 
   if (remaining.length === 0) {
     // 2a. Last person out: delete the flat and everything in it, including bill photos
-    const withPhotos = await Expense.find({ household: householdId, receipt: { $exists: true } }).select('receipt');
     await Promise.all([
       Chore.deleteMany({ household: householdId }),
       GroceryItem.deleteMany({ household: householdId }),
       Expense.deleteMany({ household: householdId }),
       Note.deleteMany({ household: householdId }),
       Household.deleteOne({ _id: householdId }),
+      deleteHouseholdReceipts(householdId),
     ]);
-    await Promise.all(withPhotos.map((e) => deleteReceipt(e.receipt)));
   } else {
     // 2b. Take them out of the member list and every chore rotation, passing their turns on fairly
     await Household.updateOne({ _id: householdId }, { $pull: { members: req.user._id } });
